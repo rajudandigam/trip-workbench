@@ -64,11 +64,19 @@ export type CaseAbcReport = {
   };
 };
 
+export type CheckFindingEvidence = {
+  runId?: string;
+  name?: string;
+  status?: string;
+  kind?: string;
+};
+
 export type CheckFinding = {
   ruleId?: string;
   status?: string;
   message?: string;
   actual?: unknown;
+  evidence?: CheckFindingEvidence[];
 };
 
 export type PersistedCliEvidenceResult = {
@@ -446,6 +454,115 @@ export function requiredToolForCase(caseId: UiSyncCaseId): string | null {
   }
 }
 
+/** Alias pairs that mean the same UI-sync observation in owned artifacts. */
+function observationNameAliases(name: string): string[] {
+  if (name.endsWith(".ui_matches_saved")) {
+    return [name, name.replace(/\.ui_matches_saved$/, ".ui_fields_match")];
+  }
+  if (name.endsWith(".ui_fields_match")) {
+    return [name, name.replace(/\.ui_fields_match$/, ".ui_matches_saved")];
+  }
+  return [name];
+}
+
+/**
+ * Exact observation names + statuses this case may leave non-passing in
+ * owned JSONL / CLI evidence. No broad outcome* or message-substring allow.
+ */
+export function allowedNonPassingOutcomesForCase(
+  caseId: UiSyncCaseId,
+): Map<string, Set<OutcomeStatus>> {
+  const allowed = new Map<string, Set<OutcomeStatus>>();
+  const add = (name: string, status: OutcomeStatus) => {
+    for (const alias of observationNameAliases(name)) {
+      const set = allowed.get(alias) ?? new Set<OutcomeStatus>();
+      set.add(status);
+      allowed.set(alias, set);
+    }
+  };
+  for (const req of requiredNamedOutcomesForCase(caseId)) {
+    if (req.status === "passed" || req.status === "skipped") continue;
+    add(req.name, req.status);
+  }
+  // Missing-observer baseline records several unknown deadline observations.
+  if (caseId === "missing-observer") {
+    for (const suffix of [
+      "ui_fields_match",
+      "ui_matches_saved",
+      "saved_fields_match",
+      "resource_binding",
+    ]) {
+      add(`missing.deadline.${suffix}`, "unknown");
+    }
+  }
+  // Stale deadline may record both name variants as failed together.
+  if (caseId === "stale-ui-then-repair") {
+    add("stale.deadline.ui_fields_match", "failed");
+    add("stale.deadline.ui_matches_saved", "failed");
+  }
+  if (caseId === "stale-state-omit-then-repair") {
+    add("stateomit.deadline.ui_fields_match", "failed");
+    add("stateomit.deadline.ui_matches_saved", "failed");
+  }
+  return allowed;
+}
+
+function isAllowedNonPassingOutcome(
+  allowed: Map<string, Set<OutcomeStatus>>,
+  name: string,
+  status: string | undefined,
+): boolean {
+  const normalized = (status ?? "").toLowerCase();
+  if (
+    normalized !== "failed" &&
+    normalized !== "fail" &&
+    normalized !== "unknown" &&
+    normalized !== "error"
+  ) {
+    return true;
+  }
+  if (normalized === "unknown") {
+    return allowed.get(name)?.has("unknown") === true;
+  }
+  return allowed.get(name)?.has("failed") === true;
+}
+
+function findingHasUnexpectedEvidence(
+  finding: CheckFinding,
+  allowed: Map<string, Set<OutcomeStatus>>,
+): boolean {
+  const status = (finding.status ?? "").toLowerCase();
+  if (status !== "fail" && status !== "failed" && status !== "error") {
+    return false;
+  }
+  const rule = (finding.ruleId ?? "").toLowerCase();
+  const msg = (finding.message ?? "").toLowerCase();
+  const blob = `${rule} ${msg}`;
+
+  // tool.usage / required-tool failures are never expected for these controls.
+  if (/tool\.usage|required.?tool|missing.?tool/.test(blob)) return true;
+
+  const evidence = Array.isArray(finding.evidence) ? finding.evidence : [];
+  const negative = evidence.filter((e) => {
+    const s = (e.status ?? "").toLowerCase();
+    return (
+      s === "failed" || s === "fail" || s === "unknown" || s === "error"
+    );
+  });
+
+  // Exact name+status from nested evidence only — no outcome* / substring allow.
+  if (negative.length === 0) {
+    return true;
+  }
+  for (const entry of negative) {
+    const name = entry.name ?? "";
+    if (!name || !isAllowedNonPassingOutcome(allowed, name, entry.status)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Evidence gate: missing/corrupt/CLI errors fail; expected negative findings
  * must be present by name for this run; unrelated failures fail.
@@ -571,42 +688,25 @@ export function evaluateEvidenceGate(
     }
   }
 
+  const allowed = allowedNonPassingOutcomesForCase(caseId);
+
+  // Owned JSONL: reject non-passing observations outside the exact allow-list.
+  for (const outcome of persisted.outcomes) {
+    if (outcome.status === "passed" || outcome.status === "skipped") continue;
+    if (!isAllowedNonPassingOutcome(allowed, outcome.name, outcome.status)) {
+      return {
+        ok: false,
+        detail: `unexpected outcome ${outcome.name}=${outcome.status}`,
+      };
+    }
+  }
+
   // CLI finding status is "fail" (severity may be "error"). OUTCOME status
   // "failed" is a different vocabulary — do not conflate them.
   const findings = persisted.checkJson?.findings ?? [];
-  const unexpected = findings.filter((f) => {
-    const status = (f.status ?? "").toLowerCase();
-    if (status !== "fail" && status !== "failed" && status !== "error") {
-      return false;
-    }
-    const rule = (f.ruleId ?? "").toLowerCase();
-    const msg = (f.message ?? "").toLowerCase();
-    const blob = `${rule} ${msg}`;
-
-    // tool.usage / required-tool failures are never expected for these controls.
-    if (/tool\.usage|required.?tool|missing.?tool/.test(blob)) return true;
-
-    // Allow only observation-check findings that match the case's negative control.
-    const isObservationFinding =
-      rule.includes("observation") ||
-      rule.startsWith("outcome") ||
-      /\bobservation\b/.test(msg);
-
-    if (caseId === "stale-ui-then-repair" || caseId === "stale-state-omit-then-repair") {
-      return !isObservationFinding;
-    }
-    if (caseId === "missing-observer") {
-      return !(isObservationFinding || /unknown/.test(blob));
-    }
-    if (caseId === "wrong-resource") {
-      return !(isObservationFinding || /binding/.test(blob));
-    }
-    if (caseId === "dirty-refusal") {
-      return !isObservationFinding;
-    }
-    // healthy-update (and any other): every failing finding is unexpected.
-    return true;
-  });
+  const unexpected = findings.filter((f) =>
+    findingHasUnexpectedEvidence(f, allowed),
+  );
   if (unexpected.length > 0) {
     return {
       ok: false,
