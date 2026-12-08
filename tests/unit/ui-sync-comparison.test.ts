@@ -317,13 +317,93 @@ describe("ui-sync A/B/C comparison", () => {
             {
               ruleId: "observation.failed",
               status: "fail",
-              message: "observation outcome failed",
+              message: "observation stale.deadline.ui_matches_saved failed",
+              evidence: [
+                {
+                  name: "stale.deadline.ui_matches_saved",
+                  status: "failed",
+                },
+              ],
             },
           ],
         },
       }),
     );
     expect(gate.ok).toBe(true);
+  });
+
+  it("evaluateEvidenceGate rejects injected refusal.deadline.resource_binding (counterexample)", () => {
+    const gate = evaluateEvidenceGate(
+      "dirty-refusal",
+      gateInput({
+        runId: runIdForCase("dirty-refusal"),
+        outcomes: [
+          { name: "refusal.deadline.mutation_refused", status: "passed" },
+          { name: "refusal.deadline.no_write", status: "passed" },
+          { name: "refusal.deadline.resource_binding", status: "failed" },
+        ],
+        checkJson: {
+          ok: false,
+          findings: [
+            {
+              ruleId: "observation.failed",
+              status: "fail",
+              message: "observation refusal.deadline.resource_binding failed",
+              evidence: [
+                {
+                  name: "refusal.deadline.resource_binding",
+                  status: "failed",
+                },
+              ],
+            },
+          ],
+        },
+      }),
+    );
+    expect(gate.ok).toBe(false);
+    expect(gate.detail).toMatch(/resource_binding|unexpected outcome/);
+  });
+
+  it("evaluateEvidenceGate rejects injected stale.repair.saved_fields_match (counterexample)", () => {
+    const gate = evaluateEvidenceGate(
+      "stale-ui-then-repair",
+      gateInput({
+        outcomes: [
+          { name: "stale.deadline.ui_matches_saved", status: "failed" },
+          { name: "stale.repair.ui_matches_saved", status: "passed" },
+          { name: "stale.repair.saved_fields_match", status: "failed" },
+        ],
+        checkJson: {
+          ok: false,
+          findings: [
+            {
+              ruleId: "observation.failed",
+              status: "fail",
+              message: "observation stale.deadline.ui_matches_saved failed",
+              evidence: [
+                {
+                  name: "stale.deadline.ui_matches_saved",
+                  status: "failed",
+                },
+              ],
+            },
+            {
+              ruleId: "observation.failed",
+              status: "fail",
+              message: "observation stale.repair.saved_fields_match failed",
+              evidence: [
+                {
+                  name: "stale.repair.saved_fields_match",
+                  status: "failed",
+                },
+              ],
+            },
+          ],
+        },
+      }),
+    );
+    expect(gate.ok).toBe(false);
+    expect(gate.detail).toMatch(/saved_fields_match|unexpected outcome/);
   });
 });
 

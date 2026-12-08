@@ -45,7 +45,7 @@ import {
 } from "./ui-sync-comparison.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const blinkFlag = "--enable-blink-features=WebMCPTesting";
+const blinkFlag = "--enable-features=WebMCP";
 
 type CaseReport = UiSyncCaseReport & {
   deadlineFacts?: SyncFact[];
@@ -338,6 +338,7 @@ async function main() {
             expectedRevision: 1,
             commandId: "ui-sync-seed",
             patch: {
+              origin: "SEA",
               destination: "JFK",
               departureDate: "2026-11-12",
               returnDate: "2026-11-15",
