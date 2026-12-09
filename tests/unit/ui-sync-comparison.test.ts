@@ -364,6 +364,43 @@ describe("ui-sync A/B/C comparison", () => {
     expect(gate.detail).toMatch(/resource_binding|unexpected outcome/);
   });
 
+  it.each(["jsonl", "finding", "both"] as const)(
+    "rejects an extra skipped checkpoint in %s beside the expected deadline failure",
+    (source) => {
+      const deadline = { name: "stale.deadline.ui_matches_saved", status: "failed" as const };
+      const repaired = { name: "stale.repair.ui_matches_saved", status: "passed" as const };
+      const extra = { name: "stale.repair.independent_checkpoint", status: "skipped" as const };
+      const gate = evaluateEvidenceGate("stale-ui-then-repair", gateInput({
+        outcomes: [deadline, repaired, ...(source === "finding" ? [] : [extra])],
+        checkJson: {
+          ok: false,
+          findings: [{
+            ruleId: "outcome.status",
+            status: "fail",
+            evidence: [deadline, ...(source === "jsonl" ? [] : [extra])],
+          }],
+        },
+      }));
+      expect(gate.ok).toBe(false);
+    },
+  );
+
+  it.each([
+    ["missing.deadline.resource_binding", false],
+    ["missing.deadline.ui_fields_match", true],
+    ["missing.deadline.ui_matches_saved", true],
+  ] as const)("binds the missing-observer control to its named UI observation: %s", (name, expected) => {
+    const observation = { name, status: "unknown" as const };
+    const gate = evaluateEvidenceGate("missing-observer", gateInput({
+      outcomes: [observation],
+      checkJson: {
+        ok: false,
+        findings: [{ ruleId: "outcome.status", status: "fail", evidence: [observation] }],
+      },
+    }));
+    expect(gate.ok).toBe(expected);
+  });
+
   it("evaluateEvidenceGate rejects injected stale.repair.saved_fields_match (counterexample)", () => {
     const gate = evaluateEvidenceGate(
       "stale-ui-then-repair",
