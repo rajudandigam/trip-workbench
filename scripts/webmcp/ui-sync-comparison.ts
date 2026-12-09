@@ -481,7 +481,7 @@ export function allowedNonPassingOutcomesForCase(
     }
   };
   for (const req of requiredNamedOutcomesForCase(caseId)) {
-    if (req.status === "passed" || req.status === "skipped") continue;
+    if (req.status === "passed") continue;
     add(req.name, req.status);
   }
   // Missing-observer baseline records several unknown deadline observations.
@@ -513,6 +513,7 @@ function isAllowedNonPassingOutcome(
   status: string | undefined,
 ): boolean {
   const normalized = (status ?? "").toLowerCase();
+  if (normalized === "skipped") return allowed.get(name)?.has("skipped") === true;
   if (
     normalized !== "failed" &&
     normalized !== "fail" &&
@@ -546,7 +547,7 @@ function findingHasUnexpectedEvidence(
   const negative = evidence.filter((e) => {
     const s = (e.status ?? "").toLowerCase();
     return (
-      s === "failed" || s === "fail" || s === "unknown" || s === "error"
+      s === "failed" || s === "fail" || s === "unknown" || s === "skipped" || s === "error"
     );
   });
 
@@ -659,8 +660,9 @@ export function evaluateEvidenceGate(
       const missing = persisted.outcomes.filter((o) =>
         o.name.startsWith("missing.deadline."),
       );
+      const requiredNames = observationNameAliases(req.name);
       if (
-        missing.length === 0 ||
+        !missing.some((o) => requiredNames.includes(o.name) && o.status === "unknown") ||
         !missing.every((o) => o.status === "unknown")
       ) {
         return {
@@ -692,7 +694,7 @@ export function evaluateEvidenceGate(
 
   // Owned JSONL: reject non-passing observations outside the exact allow-list.
   for (const outcome of persisted.outcomes) {
-    if (outcome.status === "passed" || outcome.status === "skipped") continue;
+    if (outcome.status === "passed") continue;
     if (!isAllowedNonPassingOutcome(allowed, outcome.name, outcome.status)) {
       return {
         ok: false,
@@ -922,8 +924,9 @@ export function scoreLaneCFromPersisted(input: {
       const missing = input.outcomes.filter((o) =>
         o.name.startsWith("missing.deadline."),
       );
+      const requiredNames = observationNameAliases(req.name);
       if (
-        missing.length === 0 ||
+        !missing.some((o) => requiredNames.includes(o.name) && o.status === "unknown") ||
         !missing.every((o) => o.status === "unknown")
       ) {
         return {
