@@ -25,8 +25,9 @@ export function createApp(config: AppConfig, db: Db) {
   if (config.nodeEnv === "production") {
     const clientDir = path.resolve(process.cwd(), "dist/client");
     app.use(express.static(clientDir));
+    // Express 5 / send: absolute sendFile paths 404 for non-`/` SPA routes.
     app.get(/.*/, (_req, res) => {
-      res.sendFile(path.join(clientDir, "index.html"));
+      res.sendFile("index.html", { root: clientDir });
     });
   }
 
